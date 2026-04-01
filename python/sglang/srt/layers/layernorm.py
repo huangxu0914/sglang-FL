@@ -87,6 +87,8 @@ if _is_npu:
 
 
 class RMSNorm(MultiPlatformOp):
+    op_name_for_oot = "rms_norm"
+
     def __init__(
         self,
         hidden_size: int,
@@ -114,6 +116,16 @@ class RMSNorm(MultiPlatformOp):
         )
         if _use_aiter:
             self._forward_method = self.forward_aiter
+
+    def forward_oot(
+        self,
+        x: torch.Tensor,
+        residual: Optional[torch.Tensor] = None,
+        post_residual_addition: Optional[torch.Tensor] = None,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+        from sglang.srt.oot_dispatch import call_op
+
+        return call_op("rms_norm", self, x, residual, post_residual_addition)
 
     def forward_cuda(
         self,

@@ -99,6 +99,7 @@ def _apply_rotary_emb(
 
 class RotaryEmbedding(MultiPlatformOp):
     """Original rotary positional embedding."""
+    op_name_for_oot = "rotary_embedding"
 
     def __init__(
         self,
@@ -258,6 +259,26 @@ class RotaryEmbedding(MultiPlatformOp):
         cos_sin = self.cos_sin_cache[:seqlen]
         cos, sin = cos_sin.chunk(2, dim=-1)
         return cos, sin
+
+    def forward_oot(
+        self,
+        positions: torch.Tensor,
+        query: torch.Tensor,
+        key: torch.Tensor,
+        offsets: Optional[torch.Tensor] = None,
+        fused_set_kv_buffer_arg: Optional[FusedSetKVBufferArg] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        from sglang.srt.oot_dispatch import call_op
+
+        return call_op(
+            "rotary_embedding",
+            self,
+            positions,
+            query,
+            key,
+            offsets,
+            fused_set_kv_buffer_arg,
+        )
 
     def forward_native(
         self,

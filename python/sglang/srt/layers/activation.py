@@ -61,10 +61,17 @@ logger = logging.getLogger(__name__)
 
 
 class SiluAndMul(MultiPlatformOp):
+    op_name_for_oot = "silu_and_mul"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if get_global_server_args().rl_on_policy_target is not None:
             self._forward_method = self.forward_native
+
+    def forward_oot(self, x: torch.Tensor) -> torch.Tensor:
+        from sglang.srt.oot_dispatch import call_op
+
+        return call_op("silu_and_mul", self, x)
 
     def forward_native(self, x: torch.Tensor) -> torch.Tensor:
         d = x.shape[-1] // 2
