@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, List, Optional
 
 import torch
 import torch.nn.functional as F
 from torch.nn.parameter import Parameter
 
+from sglang.srt.environ import envs
 from sglang.srt.layers.amx_utils import (
     CPUQuantMethod,
     _amx_process_weight_after_loading,
@@ -47,6 +49,7 @@ _is_hip = is_hip()
 _is_cpu = is_cpu()
 _is_npu = is_npu()
 _use_aiter = get_bool_env_var("SGLANG_USE_AITER") and _is_hip
+logger = logging.getLogger(__name__)
 
 if _use_aiter:
     from aiter import ActivationType
@@ -154,6 +157,8 @@ class UnquantizedLinearMethod(LinearMethodBase):
 
 class UnquantizedFusedMoEMethod(FusedMoEMethodBase, MultiPlatformOp):
     """MoE method without quantization."""
+
+    op_name_for_oot = "unquantized_fused_moe_method"
 
     def __init__(
         self, use_triton_kernels: bool = False, use_flashinfer_trtllm_moe: bool = False
@@ -343,6 +348,40 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase, MultiPlatformOp):
             layer=layer,
             dispatch_output=dispatch_output,
         )
+
+    def _forward_platform_native(
+        self,
+        layer: torch.nn.Module,
+        dispatch_output: StandardDispatchOutput,
+    ) -> CombineInput:
+        device_type = dispatch_output.hidden_states.device.type
+        if device_type == "cuda":
+            return self.forward_cuda(layer, dispatch_output)
+        if device_type == "cpu":
+            return self.forward_cpu(layer, dispatch_output)
+        if device_type == "xpu":
+            return self.forward_xpu(layer, dispatch_output)
+        if device_type == "npu":
+            return self.forward_npu(layer, dispatch_output)
+        return self.forward_native(layer, dispatch_output)
+
+    def forward_oot(
+        self,
+        layer: torch.nn.Module,
+        dispatch_output: StandardDispatchOutput,
+    ) -> CombineInput:
+        try:
+            from sglang.srt.layers.moe.fused_moe_fl import fused_experts
+
+            return fused_experts(layer, dispatch_output)
+        except Exception:
+            if not envs.SGLANG_OOT_STRICT.get():
+                raise
+            logger.warning(
+                "MoE OOT path failed; falling back to native method.",
+                exc_info=True,
+            )
+            return self._forward_platform_native(layer, dispatch_output)
 
     def forward_cuda(
         self,
