@@ -370,6 +370,12 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase, MultiPlatformOp):
         layer: torch.nn.Module,
         dispatch_output: StandardDispatchOutput,
     ) -> CombineInput:
+        if envs.SGLANG_OOT_DISPATCH_DEBUG.get():
+            logger.info(
+                "[SGLANG_OOT] unquantized_fused_moe_method forward_oot layer_id=%s hidden_shape=%s",
+                getattr(layer, "layer_id", "unknown"),
+                tuple(dispatch_output.hidden_states.shape),
+            )
         try:
             from sglang.srt.layers.moe.fused_moe_fl import fused_experts
 

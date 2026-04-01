@@ -1,6 +1,7 @@
 # Adapted from https://github.com/vllm-project/vllm/blob/a6221a144af772fd1a68fe7e627935dc53e81738/vllm/model_executor/layers/fused_moe/layer.py
 
 import logging
+import os
 from enum import Enum
 from typing import List, Optional, Tuple
 
@@ -964,14 +965,26 @@ class FusedMoE(torch.nn.Module):
             )
 
     def forward(self, hidden_states: torch.Tensor, topk_output: TopKOutput):
-        if (
-            is_oot_enabled_for("fused_moe")
-            and hasattr(self.quant_method, "forward_oot")
-            and (
-                TopKOutputChecker.format_is_standard(topk_output)
-                or TopKOutputChecker.format_is_bypassed(topk_output)
+        oot_enabled = is_oot_enabled_for("fused_moe")
+        has_forward_oot = hasattr(self.quant_method, "forward_oot")
+        topk_is_standard = TopKOutputChecker.format_is_standard(topk_output)
+        topk_is_bypassed = TopKOutputChecker.format_is_bypassed(topk_output)
+
+        if get_bool_env_var("SGLANG_OOT_DISPATCH_DEBUG"):
+            logger.info(
+                "[SGLANG_OOT] fused_moe forward gate enabled=%s has_forward_oot=%s standard=%s bypassed=%s quant_method=%s topk_format=%s raw_enabled=%s raw_whitelist=%s raw_blacklist=%s",
+                oot_enabled,
+                has_forward_oot,
+                topk_is_standard,
+                topk_is_bypassed,
+                type(self.quant_method).__name__ if self.quant_method is not None else None,
+                type(topk_output).__name__,
+                os.getenv("SGLANG_OOT_ENABLED"),
+                os.getenv("SGLANG_OOT_WHITELIST"),
+                os.getenv("SGLANG_OOT_BLACKLIST"),
             )
-        ):
+
+        if oot_enabled and has_forward_oot and (topk_is_standard or topk_is_bypassed):
             return self.forward_oot(hidden_states, topk_output)
         if is_in_piecewise_cuda_graph():
             if not TopKOutputChecker.format_is_standard(topk_output):
@@ -991,6 +1004,14 @@ class FusedMoE(torch.nn.Module):
     def forward_oot(self, hidden_states: torch.Tensor, topk_output: TopKOutput):
         origin_hidden_states_dim = hidden_states.shape[-1]
         assert self.quant_method is not None
+
+        if get_bool_env_var("SGLANG_OOT_DISPATCH_DEBUG"):
+            logger.info(
+                "[SGLANG_OOT] fused_moe forward_oot layer_id=%s hidden_shape=%s topk_format=%s",
+                getattr(self, "layer_id", "unknown"),
+                tuple(hidden_states.shape),
+                type(topk_output).__name__,
+            )
 
         if TopKOutputChecker.format_is_bypassed(topk_output):
             topk_output = self._normalize_bypassed_topk_output(hidden_states, topk_output)
