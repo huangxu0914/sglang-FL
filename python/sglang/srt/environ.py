@@ -336,6 +336,20 @@ class Envs:
     # Torch Compile
     SGLANG_ENABLE_TORCH_COMPILE = EnvBool(False)
 
+    # OOT operator dispatch (sglang adaptation)
+    SGLANG_OOT_ENABLED = EnvBool(False)
+    SGLANG_OOT_WHITELIST = EnvTuple(tuple())
+    SGLANG_OOT_BLACKLIST = EnvTuple(tuple())
+    SGLANG_OOT_PREFER = EnvTuple(("default", "vendor", "reference"))
+    SGLANG_OOT_STRICT = EnvBool(False)
+    SGLANG_OOT_DISPATCH_DEBUG = EnvBool(False)
+    # Per-op backend order: op1=a|b|c;op2=x|y
+    SGLANG_OOT_PER_OP = EnvStr("")
+    SGLANG_OOT_ALLOW_VENDORS = EnvTuple(tuple())
+    SGLANG_OOT_DENY_VENDORS = EnvTuple(tuple())
+    SGLANG_OOT_CONFIG = EnvStr("")
+    SGLANG_OOT_PLATFORM = EnvStr("")
+
     # EPLB
     SGLANG_EXPERT_LOCATION_UPDATER_LOG_INPUT = EnvBool(False)
     SGLANG_EXPERT_LOCATION_UPDATER_CANARY = EnvBool(False)

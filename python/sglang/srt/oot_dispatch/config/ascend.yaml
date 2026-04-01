@@ -1,0 +1,8 @@
+prefer: reference
+strict: false
+allow_vendors: [ascend]
+deny_vendors: []
+op_backends:
+  silu_and_mul: [reference]
+  rms_norm: [reference]
+  rotary_embedding: [reference]

@@ -1,0 +1,8 @@
+prefer: default
+strict: false
+allow_vendors: []
+deny_vendors: []
+op_backends:
+  silu_and_mul: [default, vendor, reference]
+  rms_norm: [default, vendor, reference]
+  rotary_embedding: [default, vendor, reference]

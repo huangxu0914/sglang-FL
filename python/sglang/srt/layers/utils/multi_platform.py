@@ -11,6 +11,7 @@ from sglang.srt.utils import (
     is_npu,
     is_xpu,
 )
+from sglang.srt.layers.utils.oot_selector import is_oot_enabled_for
 
 _is_cuda = is_cuda()
 _is_hip = is_hip()
@@ -22,6 +23,8 @@ _is_musa = is_musa()
 
 
 class MultiPlatformOp(nn.Module):
+    op_name_for_oot = None
+
     def __init__(self):
         super().__init__()
         self._forward_method: Callable = self.dispatch_forward()
@@ -73,6 +76,9 @@ class MultiPlatformOp(nn.Module):
     def forward_native(self, *args, **kwargs):
         raise NotImplementedError
 
+    def forward_oot(self, *args, **kwargs):
+        raise NotImplementedError("forward_oot() must be implemented for OOT-enabled ops")
+
     def forward_cuda(self, *args, **kwargs):
         raise NotImplementedError
 
@@ -98,6 +104,10 @@ class MultiPlatformOp(nn.Module):
         return self.forward_native(*args, **kwargs)
 
     def dispatch_forward(self):
+        op_name = getattr(self, "op_name_for_oot", None)
+        if op_name and is_oot_enabled_for(op_name) and hasattr(self, "forward_oot"):
+            return self.forward_oot
+
         if _is_cuda:
             return self.forward_cuda
         elif _is_hip:

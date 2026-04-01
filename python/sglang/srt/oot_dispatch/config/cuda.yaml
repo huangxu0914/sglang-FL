@@ -1,0 +1,8 @@
+prefer: default
+strict: false
+allow_vendors: [cuda]
+deny_vendors: []
+op_backends:
+  silu_and_mul: [default, vendor:cuda, reference]
+  rms_norm: [default, vendor:cuda, reference]
+  rotary_embedding: [default, vendor:cuda, reference]
