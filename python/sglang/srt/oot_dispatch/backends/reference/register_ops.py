@@ -41,5 +41,29 @@ def register_builtins(registry: OpRegistry) -> None:
             is_available=backend.is_available,
             priority=100,
         ),
+        OpImpl(
+            op_name="gelu_and_mul",
+            impl_id="reference.torch",
+            kind=BackendImplKind.REFERENCE,
+            fn=backend.gelu_and_mul,
+            is_available=backend.is_available,
+            priority=100,
+        ),
+        OpImpl(
+            op_name="chunk_gated_delta_rule",
+            impl_id="reference.torch",
+            kind=BackendImplKind.REFERENCE,
+            fn=backend.chunk_gated_delta_rule,
+            is_available=backend.is_available,
+            priority=100,
+        ),
+        OpImpl(
+            op_name="fused_recurrent_gated_delta_rule",
+            impl_id="reference.torch",
+            kind=BackendImplKind.REFERENCE,
+            fn=backend.fused_recurrent_gated_delta_rule,
+            is_available=backend.is_available,
+            priority=100,
+        ),
     ]
     registry.register_many(impls)

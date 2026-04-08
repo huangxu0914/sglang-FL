@@ -6,3 +6,6 @@ op_backends:
   silu_and_mul: [default, vendor:cuda, reference]
   rms_norm: [default, vendor:cuda, reference]
   rotary_embedding: [default, vendor:cuda, reference]
+  gelu_and_mul: [default, vendor:cuda, reference]
+  chunk_gated_delta_rule: [default, reference]
+  fused_recurrent_gated_delta_rule: [default, reference]

@@ -409,6 +409,21 @@ class GroupCoordinator:
         if use_npu_communicator and self.world_size > 1:
             self.npu_communicator = NpuCommunicator(group=self.device_group)
 
+        # Create FlagCX communicator for FlagOS hardware (auto-detects via FLAGCX_PATH)
+        from sglang.srt.distributed.device_communicators.flagcx import is_flagcx_available
+        self.flagcx_comm: Optional[Any] = None
+        if is_flagcx_available() and self.world_size > 1:
+            try:
+                from sglang.srt.distributed.device_communicators.flagcx_communicator import (
+                    FlagCXCommunicator,
+                )
+                self.flagcx_comm = FlagCXCommunicator(
+                    group=self.cpu_group,
+                    device=self.device,
+                )
+            except Exception as e:
+                logger.warning("FlagCX communicator setup failed: %s", e)
+
         # Create message queue
         from sglang.srt.distributed.device_communicators.shm_broadcast import (
             MessageQueue,
@@ -580,6 +595,9 @@ class GroupCoordinator:
 
         if self.npu_communicator is not None and not self.npu_communicator.disabled:
             return self.npu_communicator.all_reduce(input_)
+
+        if self.flagcx_comm is not None and not self.flagcx_comm.disabled:
+            return self.flagcx_comm.all_reduce(input_)
 
         if self.pynccl_comm is not None and self.is_symmetric_memory_enabled():
             with self.pynccl_comm.change_state(

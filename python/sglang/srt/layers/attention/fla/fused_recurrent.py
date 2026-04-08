@@ -700,6 +700,20 @@ def fused_recurrent_gated_delta_rule_update(
         assert scale > 0, "scale must be positive"
     if beta is None:
         beta = torch.ones_like(q[..., 0])
+
+    from sglang.srt.layers.utils.oot_selector import is_oot_enabled_for
+    if is_oot_enabled_for("fused_recurrent_gated_delta_rule"):
+        from sglang.srt.oot_dispatch import call_op
+        return call_op(
+            "fused_recurrent_gated_delta_rule",
+            q, k, v, g, beta, scale,
+            initial_state_source, initial_state_indices,
+            cu_seqlens, use_qk_l2norm_in_kernel,
+            disable_state_update, disable_output_calculation,
+            intermediate_states_buffer, intermediate_state_indices,
+            cache_steps, retrieve_parent_token,
+        )
+
     o = FusedRecurrentUpdateFunction.apply(
         q,
         k,

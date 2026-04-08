@@ -29,6 +29,21 @@ class ReferenceBackend(Backend):
 
         return silu_and_mul_torch(obj, x)
 
+    def gelu_and_mul(self, obj, x: torch.Tensor) -> torch.Tensor:
+        from .impl.activation import gelu_and_mul_torch
+
+        return gelu_and_mul_torch(obj, x)
+
+    def chunk_gated_delta_rule(self, *args, **kwargs):
+        from .impl.fla import chunk_gated_delta_rule_reference
+
+        return chunk_gated_delta_rule_reference(*args, **kwargs)
+
+    def fused_recurrent_gated_delta_rule(self, *args, **kwargs):
+        from .impl.fla import fused_recurrent_gated_delta_rule_reference
+
+        return fused_recurrent_gated_delta_rule_reference(*args, **kwargs)
+
     def rms_norm(
         self,
         obj,

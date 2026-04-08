@@ -29,6 +29,21 @@ class FlagGemsBackend(Backend):
 
         return silu_and_mul_flaggems(obj, x)
 
+    def gelu_and_mul(self, obj, x: torch.Tensor) -> torch.Tensor:
+        from .impl.activation import gelu_and_mul_flaggems
+
+        return gelu_and_mul_flaggems(obj, x)
+
+    def chunk_gated_delta_rule(self, *args, **kwargs):
+        from .impl.fla import chunk_gated_delta_rule_flaggems
+
+        return chunk_gated_delta_rule_flaggems(*args, **kwargs)
+
+    def fused_recurrent_gated_delta_rule(self, *args, **kwargs):
+        from .impl.fla import fused_recurrent_gated_delta_rule_flaggems
+
+        return fused_recurrent_gated_delta_rule_flaggems(*args, **kwargs)
+
     def rms_norm(
         self,
         obj,

@@ -45,5 +45,32 @@ def register_builtins(registry: OpRegistry) -> None:
             vendor=backend.vendor,
             priority=140,
         ),
+        OpImpl(
+            op_name="gelu_and_mul",
+            impl_id="vendor.cuda",
+            kind=BackendImplKind.VENDOR,
+            fn=backend.gelu_and_mul,
+            is_available=backend.is_available,
+            vendor=backend.vendor,
+            priority=140,
+        ),
+        OpImpl(
+            op_name="chunk_gated_delta_rule",
+            impl_id="vendor.cuda",
+            kind=BackendImplKind.VENDOR,
+            fn=backend.chunk_gated_delta_rule,
+            is_available=backend.is_available,
+            vendor=backend.vendor,
+            priority=140,
+        ),
+        OpImpl(
+            op_name="fused_recurrent_gated_delta_rule",
+            impl_id="vendor.cuda",
+            kind=BackendImplKind.VENDOR,
+            fn=backend.fused_recurrent_gated_delta_rule,
+            is_available=backend.is_available,
+            vendor=backend.vendor,
+            priority=140,
+        ),
     ]
     registry.register_many(impls)

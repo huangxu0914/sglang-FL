@@ -53,6 +53,20 @@ from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.idefics2 import Idefics2VisionTransformer
 from sglang.srt.models.minicpmv import MiniCPMBaseModel, Resampler2_5
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
+
+
+def _get_minicpmo_version(config: PretrainedConfig) -> str:
+    """Detect MiniCPM-O version from config.
+
+    Returns "4.5" when the LLM backbone is Qwen3 (MiniCPM-O v4.5),
+    "2.6" otherwise (Qwen2 backbone).
+    """
+    llm_cfg = getattr(config, "llm_config", None)
+    if llm_cfg is not None:
+        model_type = getattr(llm_cfg, "model_type", "")
+        if "qwen3" in model_type.lower():
+            return "4.5"
+    return "2.6"
 from sglang.srt.utils import logger
 
 try:
@@ -1472,6 +1486,15 @@ class MiniCPMO(MiniCPMBaseModel):
         quant_config: Optional[QuantizationConfig] = None,
         prefix: str = "",
     ) -> nn.Module:
+        version = _get_minicpmo_version(config)
+        if version == "4.5":
+            from sglang.srt.models.qwen3 import Qwen3ForCausalLM
+
+            return Qwen3ForCausalLM(
+                config=config.llm_config,
+                quant_config=quant_config,
+                prefix=prefix,
+            )
         return Qwen2ForCausalLM(config=config, quant_config=quant_config, prefix=prefix)
 
     def init_vision_module(
@@ -1868,8 +1891,14 @@ class MiniCPMO(MiniCPMBaseModel):
             ("gate_up_proj", "up_proj", 1),
         ]
 
+        # MiniCPM-O v4.5 (Qwen3 backbone) stores LLM weights under "language_model."
+        # prefix in the HF checkpoint, but sglang uses "llm." as the attribute name.
+        _is_v45 = _get_minicpmo_version(self.config) == "4.5"
+
         params_dict = dict(self.named_parameters())
         for name, loaded_weight in weights:
+            if _is_v45 and name.startswith("language_model."):
+                name = "llm." + name[len("language_model."):]
 
             if "rotary_emb.inv_freq~" in name or "projector" in name:
                 continue

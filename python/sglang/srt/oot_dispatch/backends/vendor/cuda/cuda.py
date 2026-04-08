@@ -24,6 +24,21 @@ class CudaBackend(Backend):
 
         return silu_and_mul_cuda(obj, x)
 
+    def gelu_and_mul(self, obj, x: torch.Tensor) -> torch.Tensor:
+        from .impl.activation import gelu_and_mul_cuda
+
+        return gelu_and_mul_cuda(obj, x)
+
+    def chunk_gated_delta_rule(self, *args, **kwargs):
+        from .impl.fla import chunk_gated_delta_rule_cuda
+
+        return chunk_gated_delta_rule_cuda(*args, **kwargs)
+
+    def fused_recurrent_gated_delta_rule(self, *args, **kwargs):
+        from .impl.fla import fused_recurrent_gated_delta_rule_cuda
+
+        return fused_recurrent_gated_delta_rule_cuda(*args, **kwargs)
+
     def rms_norm(
         self,
         obj,

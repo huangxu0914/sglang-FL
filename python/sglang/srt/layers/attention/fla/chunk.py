@@ -227,6 +227,16 @@ def chunk_gated_delta_rule(
             )
     if scale is None:
         scale = k.shape[-1] ** -0.5
+
+    from sglang.srt.layers.utils.oot_selector import is_oot_enabled_for
+    if is_oot_enabled_for("chunk_gated_delta_rule"):
+        from sglang.srt.oot_dispatch import call_op
+        return call_op(
+            "chunk_gated_delta_rule",
+            q, k, v, g, beta, scale, initial_state, initial_state_indices,
+            cu_seqlens, head_first, use_qk_l2norm_in_kernel,
+        )
+
     o, h = ChunkGatedDeltaRuleFunction.apply(
         q,
         k,

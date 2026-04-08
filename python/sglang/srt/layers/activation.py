@@ -104,6 +104,8 @@ class SiluAndMul(MultiPlatformOp):
 
 
 class GeluAndMul(MultiPlatformOp):
+    op_name_for_oot = "gelu_and_mul"
+
     def __init__(self, approximate="tanh"):
         super().__init__()
         self.approximate = approximate
@@ -119,6 +121,11 @@ class GeluAndMul(MultiPlatformOp):
         else:
             raise RuntimeError("GeluAndMul only support tanh or none")
         return out
+
+    def forward_oot(self, x: torch.Tensor) -> torch.Tensor:
+        from sglang.srt.oot_dispatch import call_op
+
+        return call_op("gelu_and_mul", self, x)
 
     def forward_native(self, x: torch.Tensor) -> torch.Tensor:
         d = x.shape[-1] // 2

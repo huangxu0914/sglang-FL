@@ -42,6 +42,30 @@ def register_builtins(registry: OpRegistry) -> None:
             is_available=backend.is_available,
             priority=150,
         ),
+        OpImpl(
+            op_name="gelu_and_mul",
+            impl_id="default.flagos",
+            kind=BackendImplKind.DEFAULT,
+            fn=backend.gelu_and_mul,
+            is_available=backend.is_available,
+            priority=150,
+        ),
+        OpImpl(
+            op_name="chunk_gated_delta_rule",
+            impl_id="default.flagos",
+            kind=BackendImplKind.DEFAULT,
+            fn=backend.chunk_gated_delta_rule,
+            is_available=backend.is_available,
+            priority=150,
+        ),
+        OpImpl(
+            op_name="fused_recurrent_gated_delta_rule",
+            impl_id="default.flagos",
+            kind=BackendImplKind.DEFAULT,
+            fn=backend.fused_recurrent_gated_delta_rule,
+            is_available=backend.is_available,
+            priority=150,
+        ),
     ]
     filtered = [impl for impl in impls if use_flaggems_op(impl.op_name)]
     registry.register_many(filtered)
