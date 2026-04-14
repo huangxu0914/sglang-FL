@@ -4,7 +4,8 @@
 # into the existing all_reduce / send / recv dispatch in parallel_state.py.
 
 import logging
-from typing import Optional, Union
+from contextlib import contextmanager
+from typing import List, Optional, Union
 
 import torch
 import torch.distributed as dist
@@ -22,14 +23,21 @@ logger = logging.getLogger(__name__)
 class FlagCXCommunicator:
     """High-level FlagCX communicator for sglang's GroupCoordinator.
 
-    Wraps PyFlagcxCommunicator and provides the same interface used by
-    PyNcclCommunicator in parallel_state.py.  Falls back transparently to
-    torch.distributed when FlagCX is unavailable or disabled.
+    Thin wrapper around PyFlagcxCommunicator that exposes the same interface
+    used by PyNcclCommunicator in parallel_state.py.
+
+    Design principle (per plan Phase 6b):
+      - This class only executes FlagCX communication calls.
+      - Selection/fallback decisions belong to GroupCoordinator.
+      - When disabled, methods fall back to torch.distributed so that
+        GroupCoordinator callers that don't check disabled themselves still
+        work correctly.
 
     Controlled by:
-        FLAGCX_PATH — must point to the FlagCX install root containing
-                      build/lib/libflagcx.so; if unset, FlagCX is disabled.
-        SGLANG_USE_FLAGCX — optional explicit on/off switch (default: auto-
+        FLAGCX_PATH        — must point to the FlagCX install root containing
+                             build/lib/libflagcx.so; if unset, FlagCX is
+                             disabled.
+        SGLANG_USE_FLAGCX  — optional explicit on/off switch (default: auto-
                              detect via FLAGCX_PATH).
     """
 
@@ -60,20 +68,75 @@ class FlagCXCommunicator:
             )
 
     # ------------------------------------------------------------------
+    # State management (graph capture support)
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def change_state(
+        self,
+        enable: Optional[bool] = None,
+        stream: Optional[torch.cuda.Stream] = None,
+    ):
+        """Context manager to temporarily change communicator state.
+
+        Mirrors PyNcclCommunicator.change_state() so GroupCoordinator can
+        treat FlagCX and PyNccl symmetrically in graph_capture().
+
+        Args:
+            enable: if None, defaults to not self.disabled (keep current).
+            stream: if provided, forward to the inner PyFlagcxCommunicator
+                    so it uses this stream for all operations inside the
+                    context.
+        """
+        if enable is None:
+            enable = not self.disabled
+
+        old_disabled = self.disabled
+        self.disabled = not enable
+
+        if self._comm is not None and stream is not None:
+            inner_ctx = self._comm.change_state(enable=enable, stream=stream)
+        else:
+            from contextlib import nullcontext
+            inner_ctx = nullcontext()
+
+        try:
+            with inner_ctx:
+                yield
+        finally:
+            self.disabled = old_disabled
+
+    # ------------------------------------------------------------------
     # Collective operations
     # ------------------------------------------------------------------
 
     def all_reduce(
         self, input_: torch.Tensor, op: ReduceOp = ReduceOp.SUM
     ) -> torch.Tensor:
+        """In-place all-reduce."""
         if self.disabled or self._comm is None:
             dist.all_reduce(input_, op=op)
             return input_
-        out = self._comm.all_reduce(input_, op=op)
-        return out if out is not None else input_
+        self._comm.all_reduce(input_, op=op)
+        return input_
+
+    def outplace_all_reduce(
+        self,
+        in_tensor: torch.Tensor,
+        out_tensor: Optional[torch.Tensor] = None,
+        op: ReduceOp = ReduceOp.SUM,
+    ) -> Optional[torch.Tensor]:
+        """Out-of-place all-reduce (separate send/recv buffers)."""
+        if self.disabled or self._comm is None:
+            if out_tensor is None:
+                out_tensor = torch.empty_like(in_tensor)
+            out_tensor.copy_(in_tensor)
+            dist.all_reduce(out_tensor, op=op)
+            return out_tensor
+        return self._comm.outplace_all_reduce(in_tensor, out_tensor=out_tensor, op=op)
 
     def all_gather(self, input_: torch.Tensor, dim: int = -1) -> torch.Tensor:
-        """Gather along `dim` from all ranks into a single tensor."""
+        """Gather along *dim* from all ranks into a single tensor."""
         if self.disabled or self._comm is None:
             world_size = dist.get_world_size()
             output = torch.empty(
@@ -91,10 +154,53 @@ class FlagCXCommunicator:
         self._comm.all_gather(output_tensor=output, input_tensor=input_)
         return output
 
+    def all_gather_into_tensor(
+        self, output: torch.Tensor, input: torch.Tensor
+    ) -> None:
+        """all_gather_into_tensor (in-place into pre-allocated output)."""
+        if self.disabled or self._comm is None:
+            dist.all_gather_into_tensor(output, input)
+            return
+        self._comm.all_gather(output_tensor=output, input_tensor=input)
+
+    def cp_all_gather_into_tensor(
+        self,
+        output_tensor: torch.Tensor,
+        input_tensor: torch.Tensor,
+        stream=None,
+        sizes: Optional[List[int]] = None,
+    ) -> None:
+        """Non-blocking all-gather for context parallelism.
+
+        Mirrors PyNcclCommunicator.cp_all_gather_into_tensor().
+        """
+        if self.disabled or self._comm is None:
+            dist.all_gather_into_tensor(output_tensor, input_tensor)
+            return
+        self._comm.cp_all_gather_into_tensor(
+            output_tensor, input_tensor, stream=stream, sizes=sizes
+        )
+
+    def all_gatherv(
+        self,
+        input_: torch.Tensor,
+        output_tensor: torch.Tensor,
+        sizes: List[int],
+    ) -> None:
+        """All-gather with varying sizes per rank."""
+        if self.disabled or self._comm is None:
+            dist.all_gather_into_tensor(output_tensor, input_)
+            return
+        self._comm.all_gatherv(
+            output_tensor=output_tensor,
+            input_tensor=input_,
+            sizes=sizes,
+        )
+
     def reduce_scatter(
         self, input_: torch.Tensor, dim: int = -1, op: ReduceOp = ReduceOp.SUM
     ) -> torch.Tensor:
-        """Reduce-scatter along `dim`."""
+        """Reduce-scatter along *dim*."""
         if self.disabled or self._comm is None:
             world_size = dist.get_world_size()
             output = torch.empty(
@@ -111,6 +217,36 @@ class FlagCXCommunicator:
         )
         self._comm.reduce_scatter(output_tensor=output, input_tensor=input_, op=op)
         return output
+
+    def reduce_scatter_tensor(
+        self,
+        output: torch.Tensor,
+        input: torch.Tensor,
+        op: ReduceOp = ReduceOp.SUM,
+    ) -> None:
+        """reduce_scatter_tensor (in-place into pre-allocated output)."""
+        if self.disabled or self._comm is None:
+            dist.reduce_scatter_tensor(output, input, op=op)
+            return
+        self._comm.reduce_scatter(output_tensor=output, input_tensor=input, op=op)
+
+    def reduce_scatterv(
+        self,
+        output: torch.Tensor,
+        input_: torch.Tensor,
+        sizes: List[int],
+        op: ReduceOp = ReduceOp.SUM,
+    ) -> None:
+        """Reduce-scatter with varying sizes per rank."""
+        if self.disabled or self._comm is None:
+            dist.reduce_scatter_tensor(output, input_, op=op)
+            return
+        self._comm.reduce_scatterv(
+            output_tensor=output,
+            input_tensor=input_,
+            sizes=sizes,
+            op=op,
+        )
 
     def send(self, tensor: torch.Tensor, dst: int) -> None:
         if self.disabled or self._comm is None:

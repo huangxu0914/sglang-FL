@@ -506,6 +506,7 @@ class GroupCoordinator:
             # --------------------------------------------
             # quick allreduce        | enabled | enabled |
             # custom allreduce       | enabled | enabled |
+            # FlagCX                 | enabled | enabled |
             # PyNccl                 | disabled| enabled |
             # PyMscclpp              | disabled| enabled |
             # TorchSymmMem           | disabled| enabled |
@@ -523,6 +524,15 @@ class GroupCoordinator:
             # In summary: We select the appropriate allreduce method for
             #  each mode based on the algorithm order in the table and
             #  their usage conditions.
+            flagcx_comm = self.flagcx_comm
+            maybe_flagcx_context: Any
+            if not flagcx_comm:
+                maybe_flagcx_context = nullcontext()
+            else:
+                maybe_flagcx_context = flagcx_comm.change_state(
+                    enable=True, stream=get_current_device_stream_fast()
+                )
+
             pynccl_comm = self.pynccl_comm
             maybe_pynccl_context: Any
             if not pynccl_comm:
@@ -538,7 +548,7 @@ class GroupCoordinator:
                 maybe_pymscclpp_context = nullcontext()
             else:
                 maybe_pymscclpp_context = pymscclpp_comm.change_state(enable=True)
-            with maybe_pynccl_context, maybe_pymscclpp_context:
+            with maybe_flagcx_context, maybe_pynccl_context, maybe_pymscclpp_context:
                 yield graph_capture_context
 
     def all_reduce(self, input_: torch.Tensor) -> torch.Tensor:
@@ -674,9 +684,12 @@ class GroupCoordinator:
         return out
 
     def _all_reduce_in_place(self, input_: torch.Tensor) -> None:
+        flagcx_comm = self.flagcx_comm
         pynccl_comm = self.pynccl_comm
         torch_symm_mem_comm = self.torch_symm_mem_comm
-        if pynccl_comm is not None and not pynccl_comm.disabled:
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            flagcx_comm.all_reduce(input_)
+        elif pynccl_comm is not None and not pynccl_comm.disabled:
             pynccl_comm.all_reduce(input_)
         elif torch_symm_mem_comm is not None and not torch_symm_mem_comm.disabled:
             torch_symm_mem_comm.all_reduce(input_)
@@ -688,8 +701,11 @@ class GroupCoordinator:
         output: torch.Tensor,
         input: torch.Tensor,
     ) -> torch.Tensor:
+        flagcx_comm = self.flagcx_comm
         pynccl_comm = self.pynccl_comm
-        if pynccl_comm is not None and (
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            flagcx_comm.reduce_scatter_tensor(output, input)
+        elif pynccl_comm is not None and (
             not pynccl_comm.disabled or self.is_symmetric_memory_enabled()
         ):
             with pynccl_comm.change_state(
@@ -724,37 +740,47 @@ class GroupCoordinator:
         sizes: Optional[List[int]] = None,
     ) -> torch.Tensor:
         world_size = self.world_size
-        pynccl_comm = self.pynccl_comm
 
+        if sizes is not None:
+            assert len(sizes) == world_size
+            assert input_.shape[0] == sum(sizes)
+            chunk_size = sizes[self.rank_in_group]
+        else:
+            assert input_.shape[0] % world_size == 0
+            chunk_size = input_.shape[0] // world_size
+        output_shape = (chunk_size,) + input_.shape[1:]
+
+        if output is None:
+            output = torch.empty(
+                output_shape, dtype=input_.dtype, device=input_.device
+            )
+        else:
+            assert output.shape == output_shape
+
+        flagcx_comm = self.flagcx_comm
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            if sizes is not None:
+                flagcx_comm.reduce_scatterv(output, input_, sizes=sizes)
+            else:
+                flagcx_comm.reduce_scatter_tensor(output, input_)
+            return output
+
+        pynccl_comm = self.pynccl_comm
         with pynccl_comm.change_state(
             enable=True, stream=get_current_device_stream_fast()
         ):
             assert (
                 pynccl_comm is not None and not pynccl_comm.disabled
             ), "pynccl is required for reduce_scatterv"
-
-            if sizes is not None:
-                assert len(sizes) == world_size
-                assert input_.shape[0] == sum(sizes)
-                chunk_size = sizes[self.rank_in_group]
-            else:
-                assert input_.shape[0] % world_size == 0
-                chunk_size = input_.shape[0] // world_size
-            output_shape = (chunk_size,) + input_.shape[1:]
-
-            if output is None:
-                output = torch.empty(
-                    output_shape, dtype=input_.dtype, device=input_.device
-                )
-            else:
-                assert output.shape == output_shape
-
             pynccl_comm.reduce_scatter(output, input_, sizes=sizes)
             return output
 
     def _all_gather_into_tensor(self, output: torch.Tensor, input: torch.Tensor):
+        flagcx_comm = self.flagcx_comm
         pynccl_comm = self.pynccl_comm
-        if pynccl_comm is not None and (
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            flagcx_comm.all_gather_into_tensor(output, input)
+        elif pynccl_comm is not None and (
             not pynccl_comm.disabled or self.is_symmetric_memory_enabled()
         ):
             with pynccl_comm.change_state(
@@ -784,8 +810,11 @@ class GroupCoordinator:
         assert (
             stream is not None
         ), f"Invalid params stream ({stream}, Please specify the stream to use when calling cp_all_gather_into_tensor_async.)"
+        flagcx_comm = self.flagcx_comm
         pynccl_comm = self.pynccl_comm
-        if pynccl_comm is None or pynccl_comm.disabled:
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            flagcx_comm.cp_all_gather_into_tensor(output, input, stream=stream)
+        elif pynccl_comm is None or pynccl_comm.disabled:
             self.all_gather_into_tensor(output, input)
         else:
             pynccl_comm.cp_all_gather_into_tensor(output, input, stream=stream)
@@ -874,44 +903,55 @@ class GroupCoordinator:
         `sizes`: a list of len(world_size) with the number of items per rank to gather.
         """
         world_size = self.world_size
-        pynccl_comm = self.pynccl_comm
 
+        def _all_gather_allocate_output(
+            input_: torch.Tensor, sizes: Optional[List[int]] = None
+        ):
+            input_size = input_.size()
+            if sizes is not None:
+                assert len(sizes) == world_size
+                assert input_.shape[0] == sizes[self.rank_in_group]
+                output_size = (sum(sizes),) + input_size[1:]
+                # 'sizes' is not needed if all inputs in the same group have the same shape
+                if all(s == sizes[0] for s in sizes):
+                    sizes = None
+            else:
+                output_size = (input_size[0] * world_size,) + input_size[1:]
+            # Allocate output tensor.
+            with self.use_symmetric_memory(self, disabled=sizes is not None):
+                output_tensor = torch.empty(
+                    output_size, dtype=input_.dtype, device=input_.device
+                )
+            return output_tensor, sizes
+
+        if isinstance(input_, torch.Tensor):
+            input_ = [input_]
+
+        output_list = []
+        size_list = []
+        for inp in input_:
+            output_tensor, s = _all_gather_allocate_output(inp, sizes=sizes)
+            output_list.append(output_tensor)
+            size_list.append(s)
+
+        flagcx_comm = self.flagcx_comm
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            flagcx_comm.group_start()
+            for i, inp in enumerate(input_):
+                if size_list[i] is not None:
+                    flagcx_comm.all_gatherv(inp, output_list[i], sizes=size_list[i])
+                else:
+                    flagcx_comm.all_gather_into_tensor(output_list[i], inp)
+            flagcx_comm.group_end()
+            return output_list
+
+        pynccl_comm = self.pynccl_comm
         with pynccl_comm.change_state(
             enable=True, stream=get_current_device_stream_fast()
         ):
             assert (
                 pynccl_comm is not None and not pynccl_comm.disabled
             ), "pynccl is required for all_gatherv"
-
-            def _all_gather_allocate_output(
-                input_: torch.Tensor, sizes: Optional[List[int]] = None
-            ):
-                input_size = input_.size()
-                if sizes is not None:
-                    assert len(sizes) == world_size
-                    assert input_.shape[0] == sizes[self.rank_in_group]
-                    output_size = (sum(sizes),) + input_size[1:]
-                    # 'sizes' is not needed if all inputs in the same group have the same shape
-                    if all(s == sizes[0] for s in sizes):
-                        sizes = None
-                else:
-                    output_size = (input_size[0] * world_size,) + input_size[1:]
-                # Allocate output tensor.
-                with self.use_symmetric_memory(self, disabled=sizes is not None):
-                    output_tensor = torch.empty(
-                        output_size, dtype=input_.dtype, device=input_.device
-                    )
-                return output_tensor, sizes
-
-            if isinstance(input_, torch.Tensor):
-                input_ = [input_]
-
-            output_list = []
-            size_list = []
-            for inp in input_:
-                output_tensor, s = _all_gather_allocate_output(inp, sizes=sizes)
-                output_list.append(output_tensor)
-                size_list.append(s)
 
             pynccl_comm.group_start()
             for i, inp in enumerate(input_):
@@ -1313,8 +1353,11 @@ class GroupCoordinator:
         if dst is None:
             dst = (self.rank_in_group + 1) % self.world_size
 
+        flagcx_comm = self.flagcx_comm
         pynccl_comm = self.pynccl_comm
-        if pynccl_comm is not None and not pynccl_comm.disabled:
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            flagcx_comm.send(tensor, dst)
+        elif pynccl_comm is not None and not pynccl_comm.disabled:
             pynccl_comm.send(tensor, dst)
         else:
             torch.distributed.send(tensor, self.ranks[dst], self.device_group)
@@ -1327,8 +1370,11 @@ class GroupCoordinator:
         if src is None:
             src = (self.rank_in_group - 1) % self.world_size
 
-        tensor = torch.empty(size, dtype=dtype, device=self.device)
+        flagcx_comm = self.flagcx_comm
         pynccl_comm = self.pynccl_comm
+        if flagcx_comm is not None and not flagcx_comm.disabled:
+            return flagcx_comm.recv(size, dtype=dtype, src=src)
+        tensor = torch.empty(size, dtype=dtype, device=self.device)
         if pynccl_comm is not None and not pynccl_comm.disabled:
             pynccl_comm.recv(tensor, src)
         else:
