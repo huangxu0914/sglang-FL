@@ -18,38 +18,18 @@ def chunk_gated_delta_rule_flaggems(
     head_first: bool,
     use_qk_l2norm_in_kernel: bool,
 ):
-    try:
-        from flag_gems.fused.FLA import chunk_gated_delta_rule_fwd as gems_chunk_fwd
-    except (ImportError, AttributeError):
-        # flag_gems does not provide FLA; fall back to sglang native
-        from sglang.srt.layers.attention.fla.chunk import ChunkGatedDeltaRuleFunction
-        from einops import rearrange
-
-        if head_first:
-            q, k, v, beta, g = map(
-                lambda x: rearrange(x, "b h t ... -> b t h ..."), (q, k, v, beta, g)
-            )
-        o, h = ChunkGatedDeltaRuleFunction.apply(
-            q, k, v, g, beta, scale,
-            initial_state, initial_state_indices, cu_seqlens, use_qk_l2norm_in_kernel,
-        )
-        if head_first:
-            o = rearrange(o, "b t h ... -> b h t ...")
-        return o, None, h
-
-    # flag_gems API: (q, k, v, g, beta, scale, initial_state, initial_state_indices[, cu_seqlens])
-    # does not accept head_first or use_qk_l2norm_in_kernel; normalise to seq-first before calling.
+    """TODO: Temporarily use sglang native Triton kernel, need to be replaced with flaggeems later."""
+    from sglang.srt.layers.attention.fla.chunk import ChunkGatedDeltaRuleFunction
     from einops import rearrange
+
     if head_first:
         q, k, v, beta, g = map(
             lambda x: rearrange(x, "b h t ... -> b t h ..."), (q, k, v, beta, g)
         )
-    out = gems_chunk_fwd(
+    o, h = ChunkGatedDeltaRuleFunction.apply(
         q, k, v, g, beta, scale,
-        initial_state, initial_state_indices,
-        cu_seqlens,
+        initial_state, initial_state_indices, cu_seqlens, use_qk_l2norm_in_kernel,
     )
-    o, _, h = out
     if head_first:
         o = rearrange(o, "b t h ... -> b h t ...")
     return o, None, h

@@ -171,7 +171,12 @@ class TestOOTChunkGatedDeltaRule(unittest.TestCase):
     def test_reference_backend_smoke(self):
         """reference backend should return correct output shapes."""
         from sglang.srt.oot_dispatch.backends.reference.reference import ReferenceBackend
-
+        import triton
+    
+        triton.set_allocator(
+            lambda size, alignment, stream: torch.empty(size, device="cuda", dtype=torch.int8)
+        )
+    
         backend = ReferenceBackend()
         B, T, H, K, V = 1, 64, 4, 32, 32
         dtype = torch.bfloat16
@@ -181,24 +186,32 @@ class TestOOTChunkGatedDeltaRule(unittest.TestCase):
             torch.randn(B, T, H, K, dtype=dtype, device=device), p=2, dim=-1
         )
         v = torch.randn(B, T, H, V, dtype=dtype, device=device)
-        g = torch.nn.functional.logsigmoid(
-            torch.rand(B, T, H, dtype=dtype, device=device)
-        )
+        g = torch.nn.functional.logsigmoid(torch.rand(B, T, H, dtype=dtype, device=device))
         beta = torch.rand(B, T, H, dtype=dtype, device=device).sigmoid()
         scale = K ** -0.5
 
+        POOL_SIZE = 10
+        initial_state = torch.zeros(POOL_SIZE, H, K, V, dtype=dtype, device=device)
+        initial_state_indices = torch.tensor([0], dtype=torch.int32, device=device)
+        cu_seqlens = torch.tensor([0, T], dtype=torch.int32, device=device)
+    
         out = backend.chunk_gated_delta_rule(
-            q, k, v, g, beta, scale, None, None, None, False, False
+            q, k, v, g, beta, scale, initial_state, initial_state_indices, cu_seqlens, False, False
         )
         o, _, h = out
         self.assertEqual(o.shape, (B, T, H, V))
-        self.assertEqual(h.shape[1], H)
+        self.assertEqual(h.shape[-3], H)
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for FLA ops")
     def test_flaggems_backend_smoke(self):
         """flaggems backend: either calls flag_gems.fused.FLA or falls back to native."""
         from sglang.srt.oot_dispatch.backends.flaggems.flaggems import FlagGemsBackend
-
+        import triton
+    
+        triton.set_allocator(
+            lambda size, alignment, stream: torch.empty(size, device="cuda", dtype=torch.int8)
+        )
+    
         backend = FlagGemsBackend()
         if not backend.is_available():
             self.skipTest("flag_gems is not available")
@@ -211,19 +224,98 @@ class TestOOTChunkGatedDeltaRule(unittest.TestCase):
             torch.randn(B, T, H, K, dtype=dtype, device=device), p=2, dim=-1
         )
         v = torch.randn(B, T, H, V, dtype=dtype, device=device)
-        g = torch.nn.functional.logsigmoid(
-            torch.rand(B, T, H, dtype=dtype, device=device)
-        )
+        g = torch.nn.functional.logsigmoid(torch.rand(B, T, H, dtype=torch.float32, device=device))
         beta = torch.rand(B, T, H, dtype=dtype, device=device).sigmoid()
         scale = K ** -0.5
-
+        
+        POOL_SIZE = 10
+        initial_state = torch.zeros(POOL_SIZE, H, K, V, dtype=dtype, device=device)
+        initial_state_indices = torch.tensor([0], dtype=torch.int32, device=device)
+        cu_seqlens = torch.tensor([0, T], dtype=torch.int32, device=device)
+    
         out = backend.chunk_gated_delta_rule(
-            q, k, v, g, beta, scale, None, None, None, False, False
+            q, k, v, g, beta, scale, initial_state, initial_state_indices, cu_seqlens, False, False
         )
         o, _, h = out
         self.assertEqual(o.shape, (B, T, H, V))
 
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for FLA ops")
+    def test_flaggems_exact_match_with_native(self):
+        """Compare FlagGems backend mathematical correctness against SGLang native implementation."""
+        from sglang.srt.oot_dispatch.backends.flaggems.flaggems import FlagGemsBackend
+        from sglang.srt.layers.attention.fla.chunk import ChunkGatedDeltaRuleFunction
+        import triton
+    
+        triton.set_allocator(
+            lambda size, alignment, stream: torch.empty(size, device="cuda", dtype=torch.int8)
+        )
+    
+        backend = FlagGemsBackend()
+        if not backend.is_available():
+            self.skipTest("flag_gems is not available")
+    
+        torch.manual_seed(42)
+    
+        B, T, H, K, V = 1, 64, 4, 128, 128
+        dtype = torch.bfloat16
+        device = "cuda"
+    
+        q = torch.randn(B, T, H, K, dtype=dtype, device=device)
+        k = torch.randn(B, T, H, K, dtype=dtype, device=device)
+        v = torch.randn(B, T, H, V, dtype=dtype, device=device)
+        g = torch.nn.functional.logsigmoid(torch.rand(B, T, H, dtype=torch.float32, device=device))
+        beta = torch.rand(B, T, H, dtype=dtype, device=device).sigmoid()
+        scale = K ** -0.5
+    
+        POOL_SIZE = 10
+        initial_state_indices = torch.tensor([3], dtype=torch.int32, device=device)
+        cu_seqlens = torch.tensor([0, T], dtype=torch.int32, device=device)
+    
+        use_qk_l2norm = True
+    
+        pool_native = torch.zeros(POOL_SIZE, H, K, V, dtype=dtype, device=device)
+    
+        o_native, h_native = ChunkGatedDeltaRuleFunction.apply(
+            q.clone(), k.clone(), v.clone(), g.clone(), beta.clone(), scale,
+            pool_native, initial_state_indices, cu_seqlens, use_qk_l2norm
+        )
+        
+        pool_oot = torch.zeros(POOL_SIZE, H, K, V, dtype=dtype, device=device)
+        out_oot = backend.chunk_gated_delta_rule(
+            q.clone(), k.clone(), v.clone(), g.clone(), beta.clone(), scale,
+            pool_oot, initial_state_indices, cu_seqlens, False, use_qk_l2norm
+        )
+        o_oot = out_oot[0]
+
+        target_idx = initial_state_indices[0].item()
+
+        mask = torch.ones(POOL_SIZE, dtype=torch.bool, device=device)
+        mask[target_idx] = False
+        self.assertTrue(
+            (pool_oot[mask] == 0).all().item(), 
+            msg="FlagGems polluted the unallocated GPU memory pool."
+        )
+
+        atol, rtol = 1e-2, 2e-2
+
+        torch.testing.assert_close(
+            o_oot, 
+            o_native, 
+            rtol=rtol, 
+            atol=atol, 
+            msg=lambda msg: f"Forward output o is inconsistent.\n{msg}"
+        )
+        
+        torch.testing.assert_close(
+            pool_oot[target_idx], 
+            pool_native[target_idx], 
+            rtol=rtol, 
+            atol=atol, 
+            msg=lambda msg: f"Index: {target_idx} state write inconsistency.\n{msg}"
+        )
+        
+        
 class TestOOTFusedRecurrentGatedDeltaRule(unittest.TestCase):
     def setUp(self):
         set_global_server_args_for_scheduler(ServerArgs(model_path="dummy"))
